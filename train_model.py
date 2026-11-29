@@ -80,7 +80,7 @@ def train_model(
 
             train_loss += loss.item()
             train_mse += l_mse.item()
-            train_int = l_int.item()
+            train_int += l_int.item()
 
             free_mem, total_mem = torch.cuda.mem_get_info()
 
