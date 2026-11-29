@@ -192,6 +192,12 @@ def parse_arguments():
         help="Where to output the best and last weights.",
         default="out",
     )
+    
+    parser.add_argument(
+        "--w-int",
+        help="Mean intensity loss weight.",
+        default=1.0
+    )
 
     parser.add_argument(
         "-e",
