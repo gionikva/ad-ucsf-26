@@ -19,7 +19,11 @@ class RegressionHead(nn.Module):
             hid_size = in_size // 2
 
         self.mlp = nn.Sequential(
-            nn.Linear(in_size, hid_size), nn.SiLU(), nn.Linear(hid_size, out_size)
+            nn.Dropout(0.1),
+            nn.Linear(in_size, hid_size),
+            nn.SiLU(),
+            nn.Dropout(0.1),
+            nn.Linear(hid_size, out_size)
         )
 
     def forward(self, X):
@@ -120,14 +124,14 @@ class MSRCog(nn.Module):
         pool_size = 8
 
         reg_in_size = pool_size ** 3 * rd_channels
-        hid_size = reg_in_size // 2
+        hid_size = 64
         
         print(reg_in_size, D_bn, H_bn, W_bn, rd_channels)
 
 
         self.bn_reducer = nn.Sequential(
             nn.Conv3d(bn_channels, rd_channels, 1),
-            nn.BatchNorm3d(rd_channels),
+            nn.GroupNorm(rd_channels),
             nn.SiLU(),
             nn.AdaptiveAvgPool3d(pool_size)
         )
