@@ -69,15 +69,14 @@ def train_model(
 
             loss.backward()
             optimizer.step()
-                
+            
             # print(prof.key_averages().table(sort_by="self_cpu_memory_usage", row_limit=25))
 
             # # Group by input shapes, to see which conv/interp at which resolution is costly
             # print(prof.key_averages(group_by_input_shape=True)
             #         .table(sort_by="self_cpu_memory_usage", row_limit=25))
 
-            # # Memory-over-time plot (open the HTML in a browser)    
-            # prof.export_memory_timeline("memory_timeline.html", device="cpu")
+            # Memory-over-time plot (open the HTML in a browser)    
 
             train_loss += loss.item()
             train_mse += l_mse.item()
@@ -120,7 +119,7 @@ def train_model(
 
                 val_loss += loss.item()
                 val_mse += l_mse.item()
-                val_int = l_int.item()
+                val_int += l_int.item()
 
                 val_loop.set_postfix(
                     Tot=f"{loss.item():.3f}",
@@ -134,13 +133,13 @@ def train_model(
         current_lr = scheduler.get_last_lr()[0]
 
         print(
-            f"Train | Tot: {avg_train_loss:.4f}"
-            f"MSE: {train_mse / num_train_batches:.4f}"
+            f"Train | Tot: {avg_train_loss:.4f}\n"
+            f"MSE: {train_mse / num_train_batches:.4f}\n"
             f"INT: {train_int / num_train_batches:.4f}"
         )
         print(
-            f"Val | Tot: {avg_val_loss:.4f}"
-            f"MSE: {val_mse / num_val_batches:.4f}"
+            f"Val | Tot: {avg_val_loss:.4f}\n"
+            f"MSE: {val_mse / num_val_batches:.4f}\n"
             f"INT: {val_int / num_val_batches:.4f}"
         )
 
