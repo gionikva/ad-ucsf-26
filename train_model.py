@@ -196,6 +196,7 @@ def parse_arguments():
     parser.add_argument(
         "--w-int",
         help="Mean intensity loss weight.",
+        type=float,
         default=1.0
     )
 
