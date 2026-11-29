@@ -37,7 +37,7 @@ class MSRCog(nn.Module):
         demo_size=14,
         demo_film=True,
         out_size=1,
-        mgen_anchors=256,
+        mgen_anchors=128,
         mgen_stage_channels=(8, 8, 16, 32),
         mgen_downsample=False,
         seg_anchors=8,
@@ -131,7 +131,7 @@ class MSRCog(nn.Module):
 
         self.bn_reducer = nn.Sequential(
             nn.Conv3d(bn_channels, rd_channels, 1),
-            nn.GroupNorm(rd_channels),
+            nn.GroupNorm(rd_channels // 4, rd_channels),
             nn.SiLU(),
             nn.AdaptiveAvgPool3d(pool_size)
         )
