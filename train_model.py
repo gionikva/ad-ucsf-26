@@ -9,7 +9,7 @@ from utils.loss import LightMedSegLoss, MSRCogLoss
 from torch.utils.data import DataLoader, random_split
 import torch.optim as optim
 from tqdm import tqdm
-
+from torch.profiler import profile, ProfilerActivity
 
 def train_model(
     model: MSRCog,
@@ -57,14 +57,27 @@ def train_model(
             demographics = batch["dem"].to(device)
             cogscores = batch["cog"].to(device)
 
+            
+            # with profile(activities=[ProfilerActivity.CPU],
+            #     profile_memory=True, record_shapes=True, with_stack=True) as prof:
             optimizer.zero_grad(set_to_none=True)
 
             masks, preds = model(images, demographics)
 
             loss, l_mse, l_int = criterion(masks, preds, cogscores)
+        
 
             loss.backward()
             optimizer.step()
+                
+            # print(prof.key_averages().table(sort_by="self_cpu_memory_usage", row_limit=25))
+
+            # # Group by input shapes, to see which conv/interp at which resolution is costly
+            # print(prof.key_averages(group_by_input_shape=True)
+            #         .table(sort_by="self_cpu_memory_usage", row_limit=25))
+
+            # # Memory-over-time plot (open the HTML in a browser)    
+            # prof.export_memory_timeline("memory_timeline.html", device="cpu")
 
             train_loss += loss.item()
             train_mse += l_mse.item()
@@ -155,10 +168,7 @@ def parse_arguments():
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
-        "-i",
-        "--input",
-        help="Preprocessed images path.",
-        default="./data/images/train"
+        "-i", "--input", help="Preprocessed images path.", default="./data/images/train"
     )
 
     parser.add_argument(
@@ -214,11 +224,9 @@ def parse_arguments():
         help="Range of cogscores to predict in format start_idx:end_idx.",
         default="0:12",
     )
-    
+
     parser.add_argument(
-        "--no-demog",
-        help="Ignore demographic data",
-        action="store_true"
+        "--no-demog", help="Ignore demographic data", action="store_true"
     )
 
     # parser.add_argument(
@@ -242,11 +250,8 @@ def parse_arguments():
         help="Resume training from the last epoch.",
         action="store_true",
     )
-    parser.add_argument(
-        "--cpu",
-        help="Run on the cpu.",
-        action="store_true"
-    )
+    parser.add_argument("--cpu", help="Run on the cpu.", action="store_true")
+    
     args = parser.parse_args()
 
     parsed = {}
@@ -273,7 +278,6 @@ def parse_arguments():
     )
     parsed["no_demog"] = args.no_demog
     parsed["cpu"] = args.cpu
-    
 
     return parsed
 
@@ -337,7 +341,12 @@ def main():
         optimizer_state_dict = None
 
         model = MSRCog.from_seg(
-            path=seg_weights, input_size=input_size, demo_size=16, demo_film=not no_demog, out_size=1
+            path=seg_weights,
+            input_size=input_size,
+            demo_size=16,
+            demo_film=not no_demog,
+            out_size=1,
+            mgen_downsample=True,
         )
 
     if run_on_cpu:
