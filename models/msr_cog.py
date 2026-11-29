@@ -11,6 +11,8 @@ from models.modules import MetadataFiLM
 class RegressionHead(nn.Module):
     def __init__(self, in_size, out_size, hid_size=None):
         super().__init__()
+        
+        # print("Hidden size:", hid_size)
 
         if hid_size == None:
             hid_size = in_size // 2
@@ -113,16 +115,20 @@ class MSRCog(nn.Module):
         W_bn = W // 8
 
         # bn_size: tuple = (D_bn, H_bn, W_bn)
+        
+        pool_size = 8
 
-        reg_in_size = D_bn * H_bn * W_bn * rd_channels
+        reg_in_size = pool_size ** 3 * rd_channels
         hid_size = reg_in_size // 2
         
         print(reg_in_size, D_bn, H_bn, W_bn, rd_channels)
+
 
         self.bn_reducer = nn.Sequential(
             nn.Conv3d(bn_channels, rd_channels, 1),
             nn.BatchNorm3d(rd_channels),
             nn.SiLU(),
+            nn.AdaptiveAvgPool3d(pool_size)
         )
 
         self.reg_head = RegressionHead(
