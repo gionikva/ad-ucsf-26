@@ -264,6 +264,7 @@ def parse_arguments():
     parsed["images_path"] = args.input
     parsed["input_size"] = args.input_size
     parsed["output_dir"] = args.output
+    parsed["w_int"] = args.w_int
     parsed["seg_weights"] = args.seg_weights
 
     split = args.lr_range.split(":")
@@ -296,6 +297,7 @@ def main():
     input_size = args["input_size"]
     output_dir = args["output_dir"]
     seg_weights = args["seg_weights"]
+    w_int = args["w_int"]
     lr_range = args["lr_range"]
     epochs = args["epochs"]
     batch_size = args["batch_size"]
@@ -368,7 +370,7 @@ def main():
         num_epochs=epochs,
         device=device,
         lr=lr_range,
-        w_int=1.0,
+        w_int=w_int,
         last_epoch=last_epoch,
         optimizer_state_dict=optimizer_state_dict,
         best_val_loss=best_val_loss,
