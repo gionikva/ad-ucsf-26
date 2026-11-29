@@ -1,3 +1,4 @@
+from torch._tensor import Tensor
 from typing import Any
 
 
@@ -220,12 +221,11 @@ class MSRCog(nn.Module):
         # Concatenate along channel dimension
         return torch.cat([bottleneck, skip_2, skip_1], dim=1)
 
-    def forward(self, X, demographics):
-        mask = torch.softmax(self.mask_gen(X), dim=1)
-
-        mask = mask[:, 0:1, :, :, :]
-
-        masked = torch.mul(mask, X)
+    def forward(self, X, demographics):        
+        soft = torch.softmax(self.mask_gen(X), dim=1)[:, 0:1]
+        hard = (soft > 0.5).float()                 # below t -> 0, above t -> 1
+        mask = hard + soft - soft.detach()        # straight-through gradient
+        masked = mask * X 
 
         e4_out, skip_2, skip_1 = self.seg_backbone.forward_bottleneck(masked)
 
