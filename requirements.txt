@@ -7,3 +7,4 @@ monai
 tqdm
 SimpleITK
 antspyx
+napari
