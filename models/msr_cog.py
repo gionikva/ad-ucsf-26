@@ -65,7 +65,8 @@ class MSRCog(nn.Module):
             "mgen_downsample": mgen_downsample,
             "seg_anchors": seg_anchors,
             "seg_stage_channels": seg_stage_channels,
-            "seg_downample": seg_downsample
+            "seg_downsample": seg_downsample,
+            "demo_film": demo_film
         }
 
         self.input_size = input_size
@@ -93,6 +94,7 @@ class MSRCog(nn.Module):
         )
 
         # Freeze the segmentation backbone
+        self.freeze_seg()
 
         # Add channel counts for skip_3, skip_4 and e4_out
         bn_channels = seg_stage_channels[2] + 2 * seg_stage_channels[3]
@@ -189,6 +191,7 @@ class MSRCog(nn.Module):
             seg_anchors=hparams["seg_anchors"],
             seg_stage_channels=hparams["seg_stage_channels"],
             seg_downsample=hparams["seg_downsample"],
+            demo_film=hparams["demo_film"]
         )
         model.load_state_dict(checkpoint["model_state_dict"])
         return model
