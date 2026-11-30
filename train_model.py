@@ -251,6 +251,12 @@ def parse_arguments():
         action="store_true",
     )
     parser.add_argument(
+        "--num-workers",
+        help="Number of workers for the dataloader.",
+        type=int,
+        default=4
+    )
+    parser.add_argument(
         "-p",
         "--resume",
         help="Resume training from the last epoch.",
@@ -274,6 +280,7 @@ def parse_arguments():
     parsed["epochs"] = args.epochs
     parsed["batch_size"] = args.batch_size
     parsed["domain_augment"] = args.domain_augment
+    parsed["num_workers"] = args.num_workers
     # parsed["deep_supervision"] = args.deep_supervision
     # parsed["downsample"] = args.downsample
     parsed["resume"] = args.resume
@@ -303,6 +310,7 @@ def main():
     epochs = args["epochs"]
     batch_size = args["batch_size"]
     domain_augment = args["domain_augment"]
+    num_workers = args["num_workers"]
     # deep_supervision = args["deep_supervision"]
     # downsample = args["downsample"]
     resume = args["resume"]
@@ -330,8 +338,8 @@ def main():
     val_size = len(dataset) - train_size
     train_dataset, val_dataset = random_split(dataset, [train_size, val_size])
 
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
-    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=True)
+    train_loader = DataLoader(train_dataset, num_workers=num_workers, batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(val_dataset, num_workers=num_workers, batch_size=batch_size, shuffle=True)
 
     if resume:
         last_weights_path = os.path.join(output_dir, "last.pth")
