@@ -81,20 +81,20 @@ class ADNISegDataset(Dataset):
         ]
 
         domain_aug_transforms = [
-            RandBiasFieldd(
-                keys=[image_key],
-                degree=3,
-                coeff_range=(0.0, 0.1),
-                prob=0.8,
-            ),
-            Rand3DElasticd(
-                keys=[image_key, label_key],
-                prob=0.2,
-                sigma_range=(5, 8),
-                magnitude_range=(100, 200),
-                mode=("bilinear", "nearest"),
-                padding_mode="zeros",
-            ),
+            # RandBiasFieldd(
+            #     keys=[image_key],
+            #     degree=3,
+            #     coeff_range=(0.0, 0.1),
+            #     prob=0.8,
+            # ),
+            # Rand3DElasticd(
+            #     keys=[image_key, label_key],
+            #     prob=0.2,
+            #     sigma_range=(5, 8),
+            #     magnitude_range=(100, 200),
+            #     mode=("bilinear", "nearest"),
+            #     padding_mode="zeros",
+            # ),
             RandFlipd(keys=[image_key, label_key], spatial_axis=0, prob=0.8),
             RandFlipd(keys=[image_key, label_key], spatial_axis=1, prob=0.8),
             RandFlipd(keys=[image_key, label_key], spatial_axis=2, prob=0.8),
