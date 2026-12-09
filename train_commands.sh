@@ -1,0 +1,2 @@
+python train_sr_cog.py -w weights/lightmedseg/fullres/best.pth -o weights/msr_cog_q1_v3 -b 1 -e 20 -s 1 192 192 192 -c 1 --lr-range 5e-4:5e-9 --no-demog --domain-augment --num-workers 8
+python train_sr_cog.py -w weights/lightmedseg/downsampled/best.pth -o weights/msr_cog_q1_v3 -b 12 -e 50 -s 1 192 192 192 -c 1 --lr-range 5e-4:5e-9 --no-demog --domain-augment --num-workers 12

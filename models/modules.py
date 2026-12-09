@@ -486,3 +486,23 @@ class Decoder(Module):
         )
         out = self.se(f_out)
         return out
+
+class RegressionHead(nn.Module):
+    def __init__(self, in_size, out_size, hid_size=None):
+        super().__init__()
+        
+        # print("Hidden size:", hid_size)
+
+        if hid_size == None:
+            hid_size = in_size // 2
+
+        self.mlp = nn.Sequential(
+            nn.Dropout(0.1),
+            nn.Linear(in_size, hid_size),
+            nn.SiLU(),
+            nn.Dropout(0.1),
+            nn.Linear(hid_size, out_size)
+        )
+
+    def forward(self, X):
+        return self.mlp(X)

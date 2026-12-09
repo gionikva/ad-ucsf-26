@@ -20,7 +20,7 @@ from monai.transforms import (
 )
 from utils.wrappers.adni import get_image_paths, load_demographics
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
-
+from collections.abc import Iterable
 
 class ADNISegDataset(Dataset):
     """Dataset for the ADNI segmentation pretraining task.
@@ -218,8 +218,8 @@ class ADNICogDataset(Dataset):
         range (tuple, optional):
             The index range of images to consider.
             Note: if ``split`` is specified ``len(dataset) < (range[1] - range[0])``
-        cogscore_range (tuple, optional):
-            Slice of the 11 subscores to return. Defaults to ``(0, 11)``.
+        subscores (list, optional):
+            Which ADAS-Cog-11 subscores to output as a list ``(0, 11)``.
         domain_augment (bool, optional):
             Whether to apply domain augmentations.
             Defaults to ``False``.
@@ -236,13 +236,18 @@ class ADNICogDataset(Dataset):
         split=None,
         test_ratio=0.1,
         range=None,
-        cogscore_range=(0, 11),
+        subscores: Iterable[int] | None = None,
         domain_augment=False,
         random_seed=42,
     ):
         super().__init__()
-        self.cogscore_range = cogscore_range
-
+        
+        if subscores is None or len(subscores) == 0:
+            self.subscores = np.arange(0, 11)
+        else:
+            # Turns question numbers into indices
+            self.subscores= np.array(subscores) - 1
+        
         table, dem = load_tables(matches_path, demographics_path)
         self.dem_names = list(dem.columns)
 
@@ -273,20 +278,20 @@ class ADNICogDataset(Dataset):
         ]
 
         domain_aug_transforms = [
-            RandBiasFieldd(
-                keys=[image_key],
-                degree=3,
-                coeff_range=(0.0, 0.1),
-                prob=0.8,
-            ),
-            Rand3DElasticd(
-                keys=[image_key],
-                prob=0.2,
-                sigma_range=(5, 8),
-                magnitude_range=(100, 200),
-                mode=("bilinear"),
-                padding_mode="zeros",
-            ),
+            # RandBiasFieldd(
+            #     keys=[image_key],
+            #     degree=3,
+            #     coeff_range=(0.0, 0.1),
+            #     prob=0.8,
+            # ),
+            # Rand3DElasticd(
+            #     keys=[image_key],
+            #     prob=0.2,
+            #     sigma_range=(5, 8),
+            #     magnitude_range=(100, 200),
+            #     mode=("bilinear"),
+            #     padding_mode="zeros",
+            # ),
             RandFlipd(keys=[image_key], spatial_axis=0, prob=0.8),
             RandFlipd(keys=[image_key], spatial_axis=1, prob=0.8),
             RandFlipd(keys=[image_key], spatial_axis=2, prob=0.8),
@@ -314,10 +319,9 @@ class ADNICogDataset(Dataset):
         self.transforms = Compose(transform_list)
 
     def __getitem__(self, idx):
-        lo, hi = self.cogscore_range
         return self.transforms({
             "mri": self.image_paths[idx]["mri_path"],
-            "cog": self.cog[idx, lo:hi],
+            "cog": self.cog[idx, self.subscores],
             "dem": self.dem[idx],
             "image_id": self.image_paths[idx]["image_id"],
             "subject_id": self.subject_ids[idx],
