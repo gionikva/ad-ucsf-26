@@ -1,6 +1,4 @@
 from monai.data.meta_tensor import MetaTensor
-
-from torch._tensor import Tensor
 from ants.core.ants_image import ANTsImage
 import os
 from os import listdir
@@ -9,8 +7,6 @@ from typing import Any
 from pandas.core.frame import DataFrame
 import subprocess
 from argparse import ArgumentParser
-from monai.data.meta_tensor import MetaTensor
-import torch
 import ants
 from pathlib import Path
 import numpy as np
@@ -35,6 +31,7 @@ from monai.data import NibabelWriter
 import nibabel as nib
 import pandas as pd
 import random
+import traceback
 
 from utils.preprocessing import dcm_series_to_sitk, ants_to_monai
 
@@ -168,19 +165,23 @@ def preprocess_adni_pipeline(
     DCM -> N4 Bias Correction -> Skull Stripping -> 1mm Resampling (RAS) -> Intensity Percentile Clip -> Z-Score Normalization -> NIfTI
     """
 
+    # Final outputs. img.nii.gz is written LAST, so its presence means the
+    # image finished processing (this is what --resume relies on).
     img_path = os.path.join(out_dir, "img.nii.gz")
     seg_path = os.path.join(out_dir, "img_seg.nii.gz")
+    # Intermediates use other names so a crash never leaves a half-processed
+    # file called img.nii.gz. delete_extra_files() removes them.
+    raw_path = os.path.join(out_dir, "raw_cropped.nii.gz")
+    stripped_path = os.path.join(out_dir, "skullstripped.nii.gz")
 
     raw = dcm_series_to_sitk(dicom_dir)
     cropped = crop_foreground_sitk(raw)
 
-    sitk.WriteImage(cropped, img_path)
+    sitk.WriteImage(cropped, raw_path)
 
-    # ants.image_write(/raw, img_path)
+    skullstrip(raw_path, stripped_path, gpu=gpu)
 
-    skullstrip(img_path, img_path, gpu=gpu)
-
-    skull_stripped = ants.image_read(img_path)
+    skull_stripped = ants.image_read(stripped_path)
 
     n4_corrected = n4_correct(skull_stripped)
     image = ants_to_monai(n4_corrected)
@@ -220,16 +221,20 @@ def preprocess_adni_pipeline(
     if segment:
         seg = out["label"]
 
-    writer = NibabelWriter()
+    def write_atomic(data: MetaTensor, path: str):
+        # Write to a temp name, then rename, so a crash mid-write can't leave
+        # a truncated file under the final name.
+        tmp_path = path.replace(".nii.gz", ".tmp.nii.gz")
+        writer = NibabelWriter()
+        writer.set_data_array(data, channel_dim=0)
+        writer.set_metadata({"affine": data.affine})
+        writer.write(tmp_path)
+        os.replace(tmp_path, path)
 
-    writer.set_data_array(img, channel_dim=0)
-    writer.set_metadata({"affine": img.affine})
-    writer.write(img_path)
-
+    # Segmentation first, image last: img.nii.gz existing => everything done.
     if segment:
-        writer.set_data_array(seg, channel_dim=0)
-        writer.set_metadata({"affine": seg.affine})
-        writer.write(seg_path)
+        write_atomic(seg, seg_path)
+    write_atomic(img, img_path)
 
     delete_extra_files(out_dir)
     # Remove unneeded files
@@ -271,6 +276,9 @@ def list_usable_dcm_dirs(
                 }
             )
 
+    # os.walk order isn't guaranteed to be stable, and the seeded shuffle
+    # below is only reproducible if its input order is.
+    usable.sort(key=lambda d: d["path"])
     return usable
 
 
@@ -348,6 +356,7 @@ def main():
     resume = args.resume
     out_size = args.output_size
     gpu = args.gpu
+    segment = args.segment
 
     # Argument validation
     assert out_size % 16 == 0, "Output size must be a multiple of 16!"
@@ -372,29 +381,33 @@ def main():
     total_images = len(raw_images)
 
     processed_images = set()
+    required_files = ["img.nii.gz"] + (["img_seg.nii.gz"] if segment else [])
 
-    if resume:
+    if resume and os.path.isdir(out_dir):
         for subject in os.scandir(out_dir):
+            if not subject.is_dir():
+                continue
             for image in os.scandir(subject.path):
+                if not image.is_dir():
+                    continue
                 files = os.listdir(image.path)
-                if "img.nii.gz" in files and "img_seg.nii.gz" in files:
+                if all(f in files for f in required_files):
                     processed_images.add(image.name)
-                if len(files) > 2:
-                    delete_extra_files(image.path)
+                # Clear leftovers (intermediates/temp files) from a crashed run.
+                delete_extra_files(image.path)
 
-    last_index = -1
+    # Skip exactly the images that are done, rather than "everything up to the
+    # last finished one", which breaks if any image ever failed or was skipped.
+    raw_images = raw_images[~raw_images["image_id"].isin(processed_images)]
+    n_done = total_images - len(raw_images)
 
-    for i, entry in raw_images.iterrows():
-        image_id = entry["image_id"]
-        if image_id in processed_images:
-            last_index = i
+    print(f"{n_done} already processed, {len(raw_images)} remaining.")
 
-    raw_images = raw_images.iloc[last_index + 1 :]
-
-    print(len(raw_images))
+    failed = []
+    failed_log = os.path.join(out_dir, "failed_images.csv")
 
     for _, row in tqdm(
-        raw_images.iterrows(), initial=last_index + 1, leave=True, total=total_images
+        raw_images.iterrows(), initial=n_done, leave=True, total=total_images
     ):
         path = row["path"]
         subject = row["subject_id"]
@@ -406,7 +419,33 @@ def main():
 
         os.makedirs(img_out_dir, exist_ok=True)
 
-        preprocess_adni_pipeline(path, img_out_dir, out_size, gpu)
+        try:
+            preprocess_adni_pipeline(
+                path, img_out_dir, out_size, gpu=gpu, segment=segment
+            )
+        except KeyboardInterrupt:
+            raise  # Ctrl+C should still stop the run
+        except Exception as e:
+            tqdm.write(f"FAILED {subject}/{image_id}: {type(e).__name__}: {e}")
+            traceback.print_exc()
+            failed.append(
+                {
+                    "subject_id": subject,
+                    "image_id": image_id,
+                    "path": path,
+                    "error": f"{type(e).__name__}: {e}",
+                }
+            )
+            # Write after every failure so the log survives a later crash.
+            pd.DataFrame(failed).to_csv(failed_log, index=False)
+            # Remove partial output so it isn't mistaken for a finished image.
+            delete_extra_files(img_out_dir)
+            continue
+
+    if failed:
+        print(f"\n{len(failed)} image(s) failed. See {failed_log}")
+    else:
+        print("\nAll images processed successfully.")
 
     # input_dcm_folder = "path/to/ADNI/002_S_0295/MPRAGE/2006-04-18_.../S13408"
     # output_nii = "path/to/ADNI_clean/002_S_0295_MPRAGE_preprocessed.nii.gz"

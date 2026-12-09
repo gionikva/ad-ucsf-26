@@ -238,7 +238,7 @@ def main():
         "--mri-table",
         type=Path,
         default=Path(
-            "data/tables/All_Subjects_Key_MRI_13Nov2026.csv"
+            "data/tables/KEYMRI.csv"
         ),
     )
     parser.add_argument(
@@ -282,12 +282,12 @@ def main():
         "-o",
         "--output",
         type=Path,
-        default=Path("MRI_ADAS11_pairs.csv"),
+        default=Path("mri_adas11_pairs.csv"),
     )
     parser.add_argument(
         "--image-ids-out",
-        help="Optional path for image IDs to paste into ADNI ARC.",
-        default="./misc/images.txt"
+        help="Where to save image IDs to paste into ADNI ARC.",
+        default="./data_acquisition/cog_inference_images.txt"
     )
 
     args = parser.parse_args()

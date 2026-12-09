@@ -40,6 +40,14 @@ def parse_arguments(parser=None):
         help="Where to output the best and last weights.",
         default="out",
     )
+    
+    parser.add_argument(
+        "-v",
+        "--variant",
+        help="Model variant: 1, 2, or 3. Default: 1.",
+        type=int,
+        default=1
+    )
  
     parser.add_argument(
         "-e",
@@ -105,6 +113,7 @@ def parse_arguments(parser=None):
     parsed["input_size"] = args.input_size
     parsed["output_dir"] = args.output
     parsed["seg_weights"] = args.seg_weights
+    parsed["variant"] = args.variant
  
     split = args.lr_range.split(":")
     parsed["lr_range"] = (float(split[0]), float(split[1]))
@@ -312,10 +321,11 @@ def train_single(args):
             demo_size=16,
             demo_film=not args["no_demog"],
             out_size=len(subscores),
+            variant=args["variant"]
         )
 
     # Freeze the segmentation backbone
-    model.set_trainable([False, False, False, True])
+    # model.set_trainable([False, False, False, True])
 
     if args["cpu"]:
         device = "cpu"

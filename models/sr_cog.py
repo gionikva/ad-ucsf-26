@@ -5,6 +5,7 @@ from torch import Tensor, nn
 import torch.nn.functional as F
 from models.lightmedseg import LightMedSeg
 from models.modules import MetadataFiLM, RegressionHead
+from collections import defaultdict
 
 
 class SRCog(nn.Module):
@@ -17,6 +18,7 @@ class SRCog(nn.Module):
         seg_anchors=8,
         seg_stage_channels=(8, 16, 32, 64),
         seg_downsample=False,
+        variant:int = 1
     ):
         """
         input_size: `tuple[int, int, int, int]`
@@ -25,6 +27,9 @@ class SRCog(nn.Module):
             Size (length) of the demographics vector.
         out_size: `int`
             Output vector size. Set to 2 for cogscore + disagnosis. 1 by default.
+        variant: `int`
+            1, 2, or 3. 
+            Adjusts tradeoff between channel count number and spatial size input into regression head.
         """
         super().__init__()
 
@@ -53,17 +58,13 @@ class SRCog(nn.Module):
             metadata_film=False,
             boundary_refine=False,
         )
+        
+        # Freeze backbone
+        self.seg_backbone.requires_grad_(False)
 
         # Add channel counts for skip_3, skip_4 and e4_out
         bn_channels = seg_stage_channels[2] + 2 * seg_stage_channels[3]
-
-        # Reduced channel count of bottneleck input into regression head
-        # rd_channels = bn_channels // 16
-        # rd_channels = bn_channels // 2
-        rd_channels = bn_channels
-
-
-
+        
         if demo_film:
             self.demo_film = MetadataFiLM(
                 in_channels=bn_channels, meta_dim=demo_size, hidden_dim=128
@@ -83,11 +84,19 @@ class SRCog(nn.Module):
         H_bn = H // 8
         W_bn = W // 8
 
-        # bn_size: tuple = (D_bn, H_bn, W_bn)
-        
-        # pool_size = 8
-        # pool_size = 2
-        pool_size = 1
+        # rd_channels: # of channels into reg. head
+        # pool_size: length of each spatial dimension into reg. head
+ 
+        if variant == 1:
+            pool_size = 1
+            rd_channels = bn_channels
+        if variant == 2:
+            pool_size = 2
+            rd_channels = bn_channels // 2
+        if variant == 3:
+            pool_size = 8
+            rd_channels = bn_channels // 16
+            
 
         reg_in_size = pool_size ** 3 * rd_channels
         hid_size = 64
@@ -114,6 +123,7 @@ class SRCog(nn.Module):
         demo_size=14,
         demo_film=True,
         out_size=1,
+        variant=1
     ):
         """
         Loads model using pretrained segmentation backbone weights.
@@ -128,7 +138,8 @@ class SRCog(nn.Module):
             out_size=out_size,
             seg_anchors=hparams["num_anchors"],
             seg_stage_channels=hparams["stage_channels"],
-            seg_downsample=hparams["downsample"]
+            seg_downsample=hparams["downsample"],
+            variant=variant
         )
         
         model.seg_backbone.load_state_dict(checkpoint["model_state_dict"])
@@ -163,16 +174,23 @@ class SRCog(nn.Module):
     def hyperparams(self):
         return self._hyperparams
 
-    def set_trainable(self, encoders=None):
-        self.seg_backbone.requires_grad_(False)
-        if encoders is None:
-            encoders = [False, False, False, False]
+    def set_trainable(self, modules: dict=None):
+        """
+            Keys: E1, E2, E3, E4, anchor_detector
+        """
+        
+        if modules is None:
+            modules = {}
             
-        self.seg_backbone.E1.requires_grad_(encoders[0])
-        self.seg_backbone.E2.requires_grad_(encoders[1])
-        self.seg_backbone.E3.requires_grad_(encoders[2])
-        self.seg_backbone.E4.requires_grad_(encoders[3])
-        # self.seg_backbone.anchor_detector.requires_grad_(True)
+        # Returns False if key is not present
+        modules = defaultdict(bool, modules)
+        
+            
+        self.seg_backbone.E1.requires_grad_(modules["E1"])
+        self.seg_backbone.E2.requires_grad_(modules["E2"])
+        self.seg_backbone.E3.requires_grad_(modules["E3"])
+        self.seg_backbone.E4.requires_grad_(modules["E4"])
+        self.seg_backbone.anchor_detector.requires_grad_(modules["anchor_detector"])
 
     def fuse_bottleneck(self, e4_out, skip_2, skip_1, target_size) -> Tensor:
         """
