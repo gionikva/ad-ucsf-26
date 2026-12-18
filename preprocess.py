@@ -1,37 +1,25 @@
-from monai.data.meta_tensor import MetaTensor
-from ants.core.ants_image import ANTsImage
+"""Convert ADNI DICOM series into normalized MRI volumes and optional tissue labels."""
+
 import os
-from os import listdir
-from tabnanny import verbose
-from typing import Any
-from pandas.core.frame import DataFrame
 import subprocess
+import traceback
 from argparse import ArgumentParser
-import ants
 from pathlib import Path
-import numpy as np
+
+import ants
+import pandas as pd
 import SimpleITK as sitk
-from tqdm import tqdm
-import monai
+from ants.core.ants_image import ANTsImage
+from monai.data import MetaTensor, NibabelWriter
 from monai.transforms import (
     Compose,
-    Spacingd,
-    Orientationd,
-    NormalizeIntensityd,
-    CropForegroundd,
-    LoadImaged,
-    EnsureTyped,
-    ResizeWithPadOrCropd,
     EnsureChannelFirstd,
-    CropForeground,
-    Spacing,
-    Orientation,
+    NormalizeIntensityd,
+    Orientationd,
+    ResizeWithPadOrCropd,
+    Spacingd,
 )
-from monai.data import NibabelWriter
-import nibabel as nib
-import pandas as pd
-import random
-import traceback
+from tqdm import tqdm
 
 from utils.preprocessing import dcm_series_to_sitk, ants_to_monai
 
@@ -77,7 +65,7 @@ def skullstrip(
     gpu: bool = True,
     image: str = "freesurfer/synthstrip:1.8-gpu",
 ):
-
+    """Run SynthStrip in Docker and write the skull-stripped volume."""
     input_path = Path(input_path).resolve()
     output_path = Path(output_path).resolve()
 
@@ -108,96 +96,50 @@ def skullstrip(
 
 
 def n4_correct(image: ANTsImage) -> ANTsImage:
+    """Correct intensity nonuniformity using the N4 algorithm."""
     return ants.n4_bias_field_correction(image=image, shrink_factor=2)
 
 
 def ants_atropos(input_img: ANTsImage) -> ANTsImage:
-    # 1. Load skull-stripped image and brain mask
+    """Segment the skull-stripped image into three tissue classes."""
     mask = ants.threshold_image(input_img, low_thresh=1e-5, high_thresh=float("inf"))
 
-    # 2. Run Atropos (k=3 for CSF, GM, WM)
-    # 'PriorIntensityGMM' or 'Socrates' with MRF weight provides FAST-equivalent behavior
-    segmentation = ants.atropos(
-        a=input_img,
-        x=mask,
-        i="KMeans[3]",  # Initialization (or pass tissue prior images)
-        m="[0.2,1x1x1]",  # MRF smoothness weight and radius (spatial prior)
-        c="[5,0.0001]",  # 5 iterations max or convergence threshold
-        verbose=0,
-    )
+    try:
+        segmentation = ants.atropos(
+            a=input_img,
+            x=mask,
+            i="KMeans[3]",
+            m="[0.2,1x1x1]",
+            c="[5,0.0001]",
+            verbose=0,
+        )
+    except Exception as exc:
+        # ANTsPy raises a plain Exception when its Atropos command fails.
+        raise RuntimeError(f"Atropos segmentation failed: {exc}") from exc
 
     return segmentation["segmentation"]
 
 
-# def percentile_clip(metatensor: MetaTensor):
-#     """
-#     Clips the tensor to the 1st and 99th percentile values to reduce noise.
-#     """
-#     array = metatensor.array
-#     lower = np.percentile(array, 1)
-#     upper = np.percentile(array, 99)
-#     metatensor.array = np.clip(array, lower, upper)
-#     return metatensor
+def delete_extra_files(directory):
+    """Remove only temporary files created by this pipeline."""
+    for name in (
+        "raw_cropped.nii.gz",
+        "skullstripped.nii.gz",
+        "img.tmp.nii.gz",
+        "img_seg.tmp.nii.gz",
+    ):
+        (Path(directory) / name).unlink(missing_ok=True)
 
 
-def delete_extra_files(dir: str):
-    """
-    Deletes unneeded extra files in the directory to save space.
-    """
-    needed_files = ["img_seg.nii.gz", "img.nii.gz"]
-
-    for file in os.scandir(dir):
-        path = file.path
-        if file.name not in needed_files:
-            os.remove(path)
-
-
-def preprocess_adni_pipeline(
-    dicom_dir: str,
-    out_dir: str,
-    output_size: int,
-    gpu: bool = False,
-    segment: bool = False,
-    target_spacing: tuple = (1.0, 1.0, 1.0),
-):
-    """
-    Full pipeline:
-    DCM -> N4 Bias Correction -> Skull Stripping -> 1mm Resampling (RAS) -> Intensity Percentile Clip -> Z-Score Normalization -> NIfTI
-    """
-
-    # Final outputs. img.nii.gz is written LAST, so its presence means the
-    # image finished processing (this is what --resume relies on).
-    img_path = os.path.join(out_dir, "img.nii.gz")
-    seg_path = os.path.join(out_dir, "img_seg.nii.gz")
-    # Intermediates use other names so a crash never leaves a half-processed
-    # file called img.nii.gz. delete_extra_files() removes them.
-    raw_path = os.path.join(out_dir, "raw_cropped.nii.gz")
-    stripped_path = os.path.join(out_dir, "skullstripped.nii.gz")
-
-    raw = dcm_series_to_sitk(dicom_dir)
-    cropped = crop_foreground_sitk(raw)
-
-    sitk.WriteImage(cropped, raw_path)
-
-    skullstrip(raw_path, stripped_path, gpu=gpu)
-
-    skull_stripped = ants.image_read(stripped_path)
-
-    n4_corrected = n4_correct(skull_stripped)
-    image = ants_to_monai(n4_corrected)
-    dct: dict[str, MetaTensor] = {"image": image}
-    all_keys = ["image"]
+def transform_volumes(corrected: ANTsImage, output_size: int, segment: bool):
+    """Resample the MRI and optional labels together, normalizing only the MRI."""
+    volumes = {"image": ants_to_monai(corrected)}
     spacing_modes = ["bilinear"]
-
     if segment:
-        segmented = ants_atropos(n4_corrected)
-        label = ants_to_monai(segmented)
-        dct["label"] = label     
-        all_keys.append("label")   
+        volumes["label"] = ants_to_monai(ants_atropos(corrected))
         spacing_modes.append("nearest")
-    
-    
 
+    all_keys = list(volumes)
     transforms = Compose(
         [
             EnsureChannelFirstd(keys=all_keys, channel_dim="no_channel"),
@@ -215,34 +157,49 @@ def preprocess_adni_pipeline(
         ]
     )
 
-    out = transforms(dct)
+    return transforms(volumes)
 
-    img = out["image"]
+
+def write_atomic(data: MetaTensor, path: Path):
+    """Publish a complete NIfTI file only after the writer succeeds."""
+    tmp_path = path.with_name(path.name.replace(".nii.gz", ".tmp.nii.gz"))
+    writer = NibabelWriter()
+    writer.set_data_array(data, channel_dim=0)
+    writer.set_metadata({"affine": data.affine})
+    writer.write(str(tmp_path))
+    os.replace(tmp_path, path)
+
+
+def preprocess_adni_pipeline(
+    dicom_dir: str,
+    out_dir: str,
+    output_size: int,
+    gpu: bool = False,
+    segment: bool = False,
+):
+    """Crop, skull-strip and bias-correct a DICOM series, then save it in RAS space."""
+    output = Path(out_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    raw_path = str(output / "raw_cropped.nii.gz")
+    stripped_path = str(output / "skullstripped.nii.gz")
+
+    cropped = crop_foreground_sitk(dcm_series_to_sitk(dicom_dir))
+    sitk.WriteImage(cropped, raw_path)
+    skullstrip(raw_path, stripped_path, gpu=gpu)
+    corrected = n4_correct(ants.image_read(stripped_path))
+    volumes = transform_volumes(corrected, output_size, segment)
+
+    # Write the image last so --resume can use it as the completion marker.
     if segment:
-        seg = out["label"]
-
-    def write_atomic(data: MetaTensor, path: str):
-        # Write to a temp name, then rename, so a crash mid-write can't leave
-        # a truncated file under the final name.
-        tmp_path = path.replace(".nii.gz", ".tmp.nii.gz")
-        writer = NibabelWriter()
-        writer.set_data_array(data, channel_dim=0)
-        writer.set_metadata({"affine": data.affine})
-        writer.write(tmp_path)
-        os.replace(tmp_path, path)
-
-    # Segmentation first, image last: img.nii.gz existing => everything done.
-    if segment:
-        write_atomic(seg, seg_path)
-    write_atomic(img, img_path)
-
-    delete_extra_files(out_dir)
-    # Remove unneeded files
+        write_atomic(volumes["label"], output / "img_seg.nii.gz")
+    write_atomic(volumes["image"], output / "img.nii.gz")
+    delete_extra_files(output)
 
 
 def list_usable_dcm_dirs(
     adni_root: str, mriqc_csv: str, min_slices: int = 20
-) -> pd.DataFrame:
+) -> list[dict]:
+    """Find T1-weighted 3D series with enough DICOM slices and an approved ID."""
     adni_path = Path(adni_root)
 
     df_qc = pd.read_csv(mriqc_csv, low_memory=False)
@@ -282,7 +239,8 @@ def list_usable_dcm_dirs(
     return usable
 
 
-def main():
+def parse_arguments():
+    """Read and validate the command-line preprocessing options."""
     parser = ArgumentParser()
 
     parser.add_argument(
@@ -308,7 +266,7 @@ def main():
     )
     parser.add_argument(
         "--segment",
-        help="If added, enables WM/GM/CSF segmentation using ANTs antropos.",
+        help="If added, enables WM/GM/CSF segmentation using ANTs Atropos.",
         action="store_true"
     )
     parser.add_argument(
@@ -347,110 +305,80 @@ def main():
 
     args = parser.parse_args()
 
-    seed = args.seed
-    threads = args.threads
-    adni_root = args.input_dir
-    out_dir = args.output_dir
-    qc_file = args.qc
-    max_images = args.max_images
-    resume = args.resume
-    out_size = args.output_size
-    gpu = args.gpu
-    segment = args.segment
+    if args.output_size <= 0 or args.output_size % 16:
+        parser.error("Output size must be a positive multiple of 16.")
+    return args
 
-    # Argument validation
-    assert out_size % 16 == 0, "Output size must be a multiple of 16!"
 
-    # Seats number of threads to use for segmentation
-    os.environ["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(threads)
+def completed_images(out_dir, segment):
+    """Return completed image IDs and clear temporary files from earlier runs."""
+    required = ["img.nii.gz"]
+    if segment:
+        required.append("img_seg.nii.gz")
 
-    usable_dirs = list_usable_dcm_dirs(
-        adni_root=adni_root,
-        mriqc_csv=qc_file,
-        min_slices=20,  # Full 3D T1 acquisitions typically have 160-220 slices
-    )
+    completed = set()
+    for image in Path(out_dir).glob("*/*"):
+        if not image.is_dir():
+            continue
+        if all((image / name).is_file() for name in required):
+            completed.add(image.name)
+        delete_extra_files(image)
+    return completed
 
-    # Export to DataFrame for processing pipelines
 
+def main():
+    """Select a reproducible sample and process each remaining series."""
+    args = parse_arguments()
+    os.environ["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(args.threads)
+
+    usable_dirs = list_usable_dcm_dirs(args.input_dir, args.qc)
     print(f"\nFound {len(usable_dirs)} usable scan series.")
+    if not usable_dirs:
+        return
 
-    raw_images: DataFrame = pd.DataFrame(usable_dirs)
-    # Shuffle and retain a maximum of max_images images
-    raw_images = raw_images.sample(frac=1, random_state=seed).head(max_images)
+    os.makedirs(args.output_dir, exist_ok=True)
+    raw_images = pd.DataFrame(usable_dirs).sample(frac=1, random_state=args.seed)
+    if args.max_images is not None:
+        raw_images = raw_images.head(args.max_images)
 
     total_images = len(raw_images)
-
-    processed_images = set()
-    required_files = ["img.nii.gz"] + (["img_seg.nii.gz"] if segment else [])
-
-    if resume and os.path.isdir(out_dir):
-        for subject in os.scandir(out_dir):
-            if not subject.is_dir():
-                continue
-            for image in os.scandir(subject.path):
-                if not image.is_dir():
-                    continue
-                files = os.listdir(image.path)
-                if all(f in files for f in required_files):
-                    processed_images.add(image.name)
-                # Clear leftovers (intermediates/temp files) from a crashed run.
-                delete_extra_files(image.path)
-
-    # Skip exactly the images that are done, rather than "everything up to the
-    # last finished one", which breaks if any image ever failed or was skipped.
-    raw_images = raw_images[~raw_images["image_id"].isin(processed_images)]
+    if args.resume:
+        completed = completed_images(args.output_dir, args.segment)
+        raw_images = raw_images[~raw_images["image_id"].isin(completed)]
     n_done = total_images - len(raw_images)
-
     print(f"{n_done} already processed, {len(raw_images)} remaining.")
 
     failed = []
-    failed_log = os.path.join(out_dir, "failed_images.csv")
+    failed_log = os.path.join(args.output_dir, "failed_images.csv")
 
-    for _, row in tqdm(
-        raw_images.iterrows(), initial=n_done, leave=True, total=total_images
+    for row in tqdm(
+        raw_images.itertuples(index=False), initial=n_done, leave=True, total=total_images
     ):
-        path = row["path"]
-        subject = row["subject_id"]
-        image_id = row["image_id"]
-
-        img_out_dir = os.path.join(out_dir, subject, image_id)
-
-        # print(out_dir)
-
-        os.makedirs(img_out_dir, exist_ok=True)
-
+        img_out_dir = os.path.join(args.output_dir, row.subject_id, row.image_id)
         try:
             preprocess_adni_pipeline(
-                path, img_out_dir, out_size, gpu=gpu, segment=segment
+                row.path, img_out_dir, args.output_size, gpu=args.gpu, segment=args.segment
             )
-        except KeyboardInterrupt:
-            raise  # Ctrl+C should still stop the run
-        except Exception as e:
-            tqdm.write(f"FAILED {subject}/{image_id}: {type(e).__name__}: {e}")
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            tqdm.write(f"FAILED {row.subject_id}/{row.image_id}: {error}")
             traceback.print_exc()
             failed.append(
                 {
-                    "subject_id": subject,
-                    "image_id": image_id,
-                    "path": path,
-                    "error": f"{type(e).__name__}: {e}",
+                    "subject_id": row.subject_id,
+                    "image_id": row.image_id,
+                    "path": row.path,
+                    "error": error,
                 }
             )
             # Write after every failure so the log survives a later crash.
             pd.DataFrame(failed).to_csv(failed_log, index=False)
-            # Remove partial output so it isn't mistaken for a finished image.
             delete_extra_files(img_out_dir)
-            continue
 
     if failed:
         print(f"\n{len(failed)} image(s) failed. See {failed_log}")
     else:
         print("\nAll images processed successfully.")
-
-    # input_dcm_folder = "path/to/ADNI/002_S_0295/MPRAGE/2006-04-18_.../S13408"
-    # output_nii = "path/to/ADNI_clean/002_S_0295_MPRAGE_preprocessed.nii.gz"
-    # preprocess_adni_pipeline(input_dcm_folder, output_nii)
-    #
 
 
 if __name__ == "__main__":
