@@ -33,7 +33,8 @@ from tqdm import tqdm
 from xgboost import XGBRegressor, XGBClassifier
 
 from models.lightmedseg import LightMedSeg
-from utils.dataset import CATEGORIES, COG_COLUMNS
+from utils.dataset import COG_COLUMNS
+# from utils.dataset import CATEGORIES
 from utils.wrappers.adni import get_image_paths
 
 
@@ -76,8 +77,8 @@ def load_targets(args):
         raise ValueError("Expected complete ADAS11 scores in [0, 70].")
     targets = matches[KEYS].copy()
     targets["cog"] = scores.astype("float32")
-    if "image_date" in matches:
-        targets["image_date"] = matches.image_date
+    # if "image_date" in matches:
+    #     targets["image_date"] = matches.image_date
 
     names = ["CN", "MCI", "Dementia"]
     if args.cog_only:
@@ -118,26 +119,27 @@ def diagnosis_lookup(dx, names):
     return lookup, names
 
 
-def demographic_features(scans, path):
-    """Use the branch's demographic encoding, leaving missing numbers for XGB."""
-    raw = pd.read_csv(path, dtype=str)
-    raw["VISDATE"] = pd.to_datetime(raw.VISDATE, format="mixed", errors="coerce")
-    raw["PTDOB"] = pd.to_datetime(raw.PTDOB, format="mixed", errors="coerce")
-    raw.loc[raw.PTRACCAT.str.contains("|", regex=False, na=False), "PTRACCAT"] = "6"
-    cols = ["PTDOBYY", "PTEDUCAT", *CATEGORIES]
-    numeric = raw[cols].apply(pd.to_numeric, errors="coerce")
-    raw[cols] = numeric.mask(numeric < 0)
-    demo = raw.sort_values("VISDATE").groupby("PTID").first()
-    df = scans.join(demo, on="subject_id", how="left")
-    birth = (df.PTDOB + pd.Timedelta(days=14)).fillna(
-        pd.to_datetime(df.PTDOBYY.astype("Int64").astype(str) + "-07-01", errors="coerce")
-    )
-    age = (pd.to_datetime(df.image_date) - birth).dt.days / 36525
-    features = pd.DataFrame({"AGE": age, "PTEDUCAT": df.PTEDUCAT / 20})
-    for col, categories in CATEGORIES.items():
-        for code in categories:
-            features[f"{col}_{code}"] = df[col].eq(code)
-    return features.to_numpy(dtype="float32")
+# Demographic inputs are disabled for the MRI-only baseline.
+# def demographic_features(scans, path):
+    # """Use the branch's demographic encoding, leaving missing numbers for XGB."""
+    # raw = pd.read_csv(path, dtype=str)
+    # raw["VISDATE"] = pd.to_datetime(raw.VISDATE, format="mixed", errors="coerce")
+    # raw["PTDOB"] = pd.to_datetime(raw.PTDOB, format="mixed", errors="coerce")
+    # raw.loc[raw.PTRACCAT.str.contains("|", regex=False, na=False), "PTRACCAT"] = "6"
+    # cols = ["PTDOBYY", "PTEDUCAT", *CATEGORIES]
+    # numeric = raw[cols].apply(pd.to_numeric, errors="coerce")
+    # raw[cols] = numeric.mask(numeric < 0)
+    # demo = raw.sort_values("VISDATE").groupby("PTID").first()
+    # df = scans.join(demo, on="subject_id", how="left")
+    # birth = (df.PTDOB + pd.Timedelta(days=14)).fillna(
+    #     pd.to_datetime(df.PTDOBYY.astype("Int64").astype(str) + "-07-01", errors="coerce")
+    # )
+    # age = (pd.to_datetime(df.image_date) - birth).dt.days / 36525
+    # features = pd.DataFrame({"AGE": age, "PTEDUCAT": df.PTEDUCAT / 20})
+    # for col, categories in CATEGORIES.items():
+    #     for code in categories:
+    #         features[f"{col}_{code}"] = df[col].eq(code)
+    # return features.to_numpy(dtype="float32")
 
 
 def make_dataset(args):
@@ -150,12 +152,12 @@ def make_dataset(args):
     scans = files.merge(targets, on=KEYS, validate="one_to_one")
     if scans.empty:
         raise ValueError("No MRI files matched both subject and image IDs.")
-    if args.demographics:
-        scans["dem"] = list(demographic_features(scans, args.demographics_path))
+    # if args.demographics:
+    #     scans["dem"] = list(demographic_features(scans, args.demographics_path))
     scans = scans.rename(columns={"mri_path": "mri"})
     columns = KEYS + ["mri", "cog", "diagnosis"]
-    if args.demographics:
-        columns.append("dem")
+    # if args.demographics:
+    #     columns.append("dem")
     dataset = Dataset(
         scans[columns].to_dict("records"),
         transform=Compose([LoadImaged(keys="mri"), EnsureChannelFirstd(keys="mri")]),
@@ -211,7 +213,7 @@ def pool_features(feature_map, pool_size=1):
 
 
 def batch_features(model, batch, device, use_skips, pool_size):
-    """Pool MRI representations and append demographics when supplied."""
+    """Pool only MRI representations for both XGBoost models."""
     images = batch["mri"].to(device, dtype=torch.float32)
     bottleneck, skip_2, skip_1 = model.forward_bottleneck(images)
     maps = [bottleneck]
@@ -221,8 +223,8 @@ def batch_features(model, batch, device, use_skips, pool_size):
     features = torch.cat([pool_features(layer, pool_size) for layer in maps], dim=1).cpu()
     if not torch.isfinite(features).all():
         raise ValueError("Non-finite MRI features.")
-    if "dem" in batch:
-        features = torch.cat([features, batch["dem"].float().cpu()], dim=1)
+    # if "dem" in batch:
+    #     features = torch.cat([features, batch["dem"].float().cpu()], dim=1)
     return features.numpy()
 
 
@@ -239,7 +241,7 @@ def extract_features(
     Extract fixed MRI features from the frozen backbone.
 
     Returns:
-        X: MRI features and optional demographics
+        X: pooled MRI features
         y_cog: ADAS-Cog11 totals
         y_dx: Diagnosis labels
         subject_ids: Participant IDs
@@ -662,11 +664,11 @@ def parse_arguments():
                  else "MRI_ADAS11_matches.csv"),
     )
 
-    parser.add_argument(
-        "--demographics-path",
-        type=str,
-        default="./data/tables/DEMOG.csv",
-    )
+    # parser.add_argument(
+    #     "--demographics-path",
+    #     type=str,
+    #     default="./data/tables/DEMOG.csv",
+    # )
 
     parser.add_argument(
         "--diagnosis-path",
@@ -715,11 +717,11 @@ def parse_arguments():
         default=1,
     )
 
-    parser.add_argument(
-        "--demographics",
-        action="store_true",
-        help="Include demographic features.",
-    )
+    # parser.add_argument(
+    #     "--demographics",
+    #     action="store_true",
+    #     help="Include demographic features.",
+    # )
 
     parser.add_argument(
         "--no-skips",

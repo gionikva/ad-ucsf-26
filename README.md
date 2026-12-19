@@ -100,7 +100,7 @@ Image IDs are written without the leading `I` (for example, `12345` rather than 
  
 ## XGBoost cognitive score prediction and diagnosis
 
-`train_xgb.py` extends the feature extraction approach used in `models/msr_cog.py` by utilizing the pretrained LightMedSeg segmentation backbone from `models/lightmedseg.py`. Bottleneck and skip connection features are extracted from unmasked MRI scans, pooled, and optionally concatenated with demographic information.
+`train_xgb.py` extends the feature extraction approach used in `models/msr_cog.py` by utilizing the pretrained LightMedSeg segmentation backbone from `models/lightmedseg.py`. Bottleneck and skip connection features are extracted from unmasked MRI scans and pooled. Both models use MRI features only.
 
 Inspired by Ma et al., two independent XGBoost models are trained to predict ADAS-Cog11 scores (regression) and clinical diagnosis (classification). Since XGBoost does not support backpropagation through the mask generator, the segmentation backbone remains frozen. This serves as a baseline for comparison against the mask-based model.
 
@@ -110,6 +110,6 @@ To train both models using pretrained segmentation weights, run
 
 ```python train_xgb.py -w weights/seg/best.pth -o weights/xgb --matches-path MRI_ADAS11_matches.csv --batch-size 2```
 
-To include demographic information, add `--demographics`. To train only the cognitive score regressor, add `--cog-only`. You may also add `--save-features` to save the extracted MRI features or `--no-skips` to exclude skip connections.
+To train only the cognitive score regressor, add `--cog-only`. You may also add `--save-features` to save the extracted MRI features or `--no-skips` to exclude skip connections.
 
 Trained models, evaluation metrics, and predictions are saved to the specified output directory. Run `python train_xgb.py --help` for all available options.
